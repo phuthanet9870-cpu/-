@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>JARVIS Hand-Tracking World Map</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{--c:#35e6ff;--c2:#ff9d2e;--bg:#020a12}
+  *{box-sizing:border-box;margin:0}
+  html,body{height:100%;background:var(--bg);overflow:hidden;font-family:"Share Tech Mono",ui-monospace,Menlo,Consolas,monospace;color:var(--c)}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  video{position:fixed;left:-9999px;width:640px;height:480px}
+  .panel{position:fixed;border:1px solid rgba(53,230,255,.45);background:rgba(2,16,26,.62);backdrop-filter:blur(3px);padding:10px 14px;font-size:12px;letter-spacing:.08em;line-height:1.7;text-transform:uppercase}
+  .panel::before,.panel::after{content:"";position:absolute;width:10px;height:10px;border:2px solid var(--c)}
+  .panel::before{left:-2px;top:-2px;border-right:0;border-bottom:0}
+  .panel::after{right:-2px;bottom:-2px;border-left:0;border-top:0}
+  .panel h3{font-size:11px;font-weight:400;color:var(--c2);margin-bottom:4px}
+  #status{left:18px;top:18px;min-width:230px}
+  #help{left:18px;bottom:18px;max-width:330px;font-size:11px}
+  #help b{color:var(--c2);font-weight:400}
+  #info{right:18px;top:18px;min-width:250px;display:none}
+  #info .name{font-size:20px;color:#fff;letter-spacing:.12em}
+  #btns{right:18px;bottom:18px;display:flex;gap:8px;padding:8px}
+  button{font:inherit;font-size:12px;letter-spacing:.1em;color:var(--c);background:transparent;border:1px solid var(--c);padding:7px 12px;cursor:pointer;text-transform:uppercase}
+  button:hover{background:rgba(53,230,255,.18)}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:radial-gradient(circle,#04202e,#010509 70%);z-index:5;text-align:center;padding:20px}
+  #start h1{font-weight:400;font-size:clamp(26px,5vw,52px);letter-spacing:.35em;text-shadow:0 0 24px var(--c)}
+  #start p{max-width:560px;font-size:13px;line-height:1.8;color:#8fdcec;font-family:system-ui,"Noto Sans Thai",sans-serif}
+  #start button{font-size:15px;padding:12px 26px;box-shadow:0 0 20px rgba(53,230,255,.35)}
+  #err{color:#ff6a6a;font-size:12px;max-width:560px;min-height:1em;font-family:system-ui,sans-serif}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<video id="vid" playsinline muted></video>
+
+<div class="panel" id="status"><h3>// J.A.R.V.I.S. GEO-INTERFACE</h3><div id="st">STANDBY</div></div>
+<div class="panel" id="info"><h3>// TARGET LOCK</h3><div class="name" id="iname"></div><div id="idet"></div></div>
+<div class="panel" id="help"><h3>// GESTURES</h3>
+  <b>PINCH + ลาก</b> หมุนโลก<br>
+  <b>PINCH 2 มือ</b> ถ่างออก/เข้า = ซูม<br>
+  <b>ชี้นิ้วเดียว</b> เล็งประเทศ ค้าง ~1 วิ = ล็อก+บินไป<br>
+  <b>กำหมัดค้าง</b> สลับโลก 3D / แผนที่แบน<br>
+  <i style="opacity:.6">เมาส์: ลาก=หมุน ล้อ=ซูม คลิก=เลือก · M = สลับโหมด</i>
+</div>
+<div class="panel" id="btns"><button id="bmode">Globe / Flat</button><button id="breset">Reset</button></div>
+
+<div id="start">
+  <h1>J.A.R.V.I.S.</h1>
+  <p>แผนที่โลกควบคุมด้วยมือผ่านกล้องเว็บแคม — ภาพจากกล้องประมวลผลในเบราว์เซอร์ของคุณเท่านั้น ไม่ถูกอัปโหลดไปไหน</p>
+  <div><button id="go">กำลังเปิดกล้อง…</button> &nbsp; <button id="nocam">ใช้เมาส์ (ไม่เปิดกล้อง)</button></div>
+  <div id="err"></div>
+  <p id="loadnote">กำลังโหลดข้อมูลแผนที่…</p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+<script type="module">
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+let W=0,H=0,DPR=1;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}
+addEventListener('resize',resize);resize();
+
+/* ---------- world data ---------- */
+let features=[];
+const CITIES=[["Bangkok",13.75,100.5],["Tokyo",35.68,139.69],["Beijing",39.9,116.4],["Delhi",28.61,77.2],["Singapore",1.35,103.82],["Sydney",-33.87,151.21],["Dubai",25.2,55.27],["Moscow",55.75,37.62],["Cairo",30.04,31.24],["Lagos",6.52,3.38],["Cape Town",-33.92,18.42],["London",51.5,-0.12],["Paris",48.86,2.35],["Berlin",52.52,13.4],["New York",40.71,-74.0],["Los Angeles",34.05,-118.24],["Mexico City",19.43,-99.13],["São Paulo",-23.55,-46.63],["Buenos Aires",-34.6,-58.38],["Seoul",37.57,126.98],["Jakarta",-6.2,106.85],["Nairobi",-1.29,36.82],["Vancouver",49.28,-123.12],["Reykjavík",64.15,-21.94]];
+if(typeof d3!=='undefined')fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json').then(r=>r.json()).then(t=>{
+  features=topojson.feature(t,t.objects.countries).features.filter(f=>f.properties.name!=='Antarctica');
+  $('loadnote').textContent='แผนที่พร้อมแล้ว';
+}).catch(()=>{$('loadnote').textContent='โหลดข้อมูลแผนที่ไม่สำเร็จ — ต้องต่ออินเทอร์เน็ต';});
+
+/* ---------- map state ---------- */
+const S={lon:100,lat:15,zoom:1,mode:'globe',vlon:0,vlat:0,vz:0,fly:null,hover:null,selected:null};
+const D2R=Math.PI/180;
+function baseScale(){return S.mode==='globe'?Math.min(W,H)*0.40:W/(2*Math.PI)*0.9}
+function mkProj(){
+  const k=baseScale()*S.zoom;
+  if(S.mode==='globe')return d3.geoOrthographic().rotate([-S.lon,-S.lat]).scale(k).translate([W/2,H/2]).clipAngle(90).precision(.4);
+  return d3.geoMercator().center([S.lon,S.lat]).scale(k).translate([W/2,H/2]).precision(.4);
+}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function norm(){S.lon=((S.lon+540)%360)-180;S.lat=clamp(S.lat,-85,85);S.zoom=clamp(S.zoom,.6,14)}
+function dragBy(dx,dy){const k=baseScale()*S.zoom/57.2958;S.lon-=dx/k;S.lat+=dy/k;norm()}
+function flyTo(lon,lat,zoom){S.fly={t0:performance.now(),from:{lon:S.lon,lat:S.lat,zoom:S.zoom},to:{lon,lat,zoom},dur:1400};S.vlon=S.vlat=S.vz=0}
+function select(f){
+  S.selected=f;
+  if(!f){$('info').style.display='none';return}
+  const c=d3.geoCentroid(f),b=d3.geoBounds(f);let sl=b[1][0]-b[0][0];if(sl<0)sl+=360;const sa=b[1][1]-b[0][1];
+  const z=clamp(70/Math.max(sl,sa*1.6,8),1,6);
+  flyTo(c[0],c[1],sl>200?1.3:z);
+  $('iname').textContent=f.properties.name;
+  $('idet').innerHTML=`LAT ${c[1].toFixed(2)}° &nbsp; LON ${c[0].toFixed(2)}°<br>AREA ≈ ${Math.round(d3.geoArea(f)*6371*6371).toLocaleString()} KM²`;
+  $('info').style.display='block';
+}
+function toggleMode(){S.mode=S.mode==='globe'?'flat':'globe';S.zoom=1}
+$('bmode').onclick=toggleMode;
+$('breset').onclick=()=>{select(null);flyTo(100,15,1)};
+addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M')toggleMode();if(e.key==='Escape')select(null)});
+
+/* ---------- mouse fallback ---------- */
+let md=null;
+cv.addEventListener('pointerdown',e=>{md={x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY};S.fly=null});
+addEventListener('pointerup',e=>{if(md&&Math.hypot(e.clientX-md.sx,e.clientY-md.sy)<4){const f=pick(e.clientX,e.clientY);select(f)}md=null});
+addEventListener('pointermove',e=>{
+  if(md){dragBy(e.clientX-md.x,e.clientY-md.y);S.vlon=S.vlat=0;md.x=e.clientX;md.y=e.clientY}
+  else{mouseCur={x:e.clientX,y:e.clientY}}
+});
+cv.addEventListener('wheel',e=>{e.preventDefault();S.zoom*=Math.exp(-e.deltaY*0.0015);norm()},{passive:false});
+let mouseCur=null;
+
+function pick(x,y){
+  if(!features.length)return null;
+  const p=mkProj(),ll=p.invert([x,y]);
+  if(!ll||!isFinite(ll[0]))return null;
+  if(S.mode==='globe'&&d3.geoDistance(ll,[S.lon,S.lat])>Math.PI/2)return null;
+  return features.find(f=>d3.geoContains(f,ll))||null;
+}
+
+/* ---------- hand tracking ---------- */
+const CONN=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let landmarker=null,camOn=false,hands=[],prevHands=[],lastVT=-1,fps=0,lastFrame=performance.now();
+const px=l=>({x:(1-l.x)*W,y:l.y*H});  // mirrored
+function analyze(lm,prev){
+  const d=(a,b)=>Math.hypot(lm[a].x-lm[b].x,lm[a].y-lm[b].y);
+  const palm=d(0,9)||1e-3;
+  const ext=(t,p)=>d(0,t)>d(0,p)*1.15;
+  const f=[ext(8,6),ext(12,10),ext(16,14),ext(20,18)];
+  const ratio=d(4,8)/palm;
+  const was=prev&&prev.pinch;
+  const pinch=ratio<(was?0.5:0.3);
+  const nExt=f.filter(Boolean).length;
+  let g='open';
+  if(pinch)g='pinch';
+  else if(f[0]&&!f[1]&&!f[2]&&!f[3])g='point';
+  else if(nExt===0)g='fist';
+  else if(nExt<3)g='other';
+  const a=px(lm[4]),b=px(lm[8]);
+  return {lm,g,pinch,pt:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},tip:b,wrist:px(lm[0]),raw0:lm[0]};
+}
+function updateHands(res){
+  const out=[];
+  for(const lm of (res&&res.landmarks)||[]){
+    let prev=null,best=0.2;
+    for(const p of prevHands){const dd=Math.hypot(p.raw0.x-lm[0].x,p.raw0.y-lm[0].y);if(dd<best){best=dd;prev=p}}
+    const h=analyze(lm,prev);
+    if(prev&&prev.sm){h.sm={x:prev.sm.x+(h.pt.x-prev.sm.x)*.55,y:prev.sm.y+(h.pt.y-prev.sm.y)*.55};h.tsm={x:prev.tsm.x+(h.tip.x-prev.tsm.x)*.5,y:prev.tsm.y+(h.tip.y-prev.tsm.y)*.5}}
+    else{h.sm={...h.pt};h.tsm={...h.tip}}
+    out.push(h);
+  }
+  hands=out;prevHands=out;
+}
+
+let drag=null,zoomRef=null,dwell={f:null,t:0},fistT=0,fistCool=0,lastPick=0,cursor=null,gestureLabel='STANDBY';
+function interpret(dt){
+  const pin=hands.filter(h=>h.pinch);
+  cursor=null;let label=hands.length?'TRACKING '+hands.length+' HAND'+(hands.length>1?'S':''):(camOn?'NO HAND':'MOUSE MODE');
+  if(pin.length>=2){
+    const a=pin[0].sm,b=pin[1].sm,dd=Math.hypot(a.x-b.x,a.y-b.y);
+    if(!zoomRef)zoomRef={d:dd,z:S.zoom};
+    S.zoom=clamp(zoomRef.z*dd/Math.max(zoomRef.d,40),.6,14);S.fly=null;drag=null;label='ZOOM '+S.zoom.toFixed(2)+'×';
+  }else{
+    zoomRef=null;
+    if(pin.length===1){
+      const p=pin[0].sm;S.fly=null;
+      if(drag){const dx=p.x-drag.x,dy=p.y-drag.y;dragBy(dx,dy);const k=baseScale()*S.zoom/57.2958;S.vlon=S.vlon*.5+(-dx/k/Math.max(dt,.008))*.5;S.vlat=S.vlat*.5+(dy/k/Math.max(dt,.008))*.5}
+      drag={x:p.x,y:p.y};label='GRAB · ROTATE';
+    }else drag=null;
+  }
+  // pointing
+  const pt=hands.find(h=>h.g==='point');
+  if(pt&&pin.length===0){
+    cursor=pt.tsm;label='AIMING';
+    const now=performance.now();
+    if(now-lastPick>90){lastPick=now;S.hover=pick(cursor.x,cursor.y)}
+    if(S.hover===dwell.f){dwell.t+=dt}else{dwell.f=S.hover;dwell.t=0}
+    if(dwell.t>1&&dwell.f!==S.selected){select(dwell.f);dwell.t=-1.5}
+    if(!S.hover&&dwell.t>1&&S.selected){select(null);dwell.t=-1.5}
+  }else{dwell.t=0;if(!mouseCur||camOn)S.hover=camOn?null:S.hover}
+  // fist toggle
+  const fist=hands.find(h=>h.g==='fist');
+  if(fist&&pin.length===0&&!pt){fistT+=dt;label='HOLD TO SWITCH VIEW';if(fistT>1.2&&fistCool<=0){toggleMode();fistCool=2;fistT=0}}else fistT=0;
+  fistCool-=dt;
+  if(!camOn&&mouseCur&&!md){const now=performance.now();if(now-lastPick>90){lastPick=now;S.hover=pick(mouseCur.x,mouseCur.y)}}
+  gestureLabel=label;
+}
+
+/* ---------- drawing ---------- */
+let T=0;
+function hud(){
+  const cx=W/2,cy=H/2,R=Math.min(W,H)*0.40*(S.mode==='globe'?S.zoom:1);
+  ctx.save();ctx.translate(cx,cy);ctx.strokeStyle='rgba(53,230,255,.35)';ctx.lineWidth=1;
+  const base=S.mode==='globe'?Math.min(W,H)*0.40:Math.min(W,H)*0.47;
+  for(let i=0;i<3;i++){
+    ctx.save();ctx.rotate(T*(i%2?-1:1)*(.15+i*.07));ctx.beginPath();
+    ctx.setLineDash(i===0?[2,10]:i===1?[40,14,6,14]:[120,30]);
+    ctx.arc(0,0,base*(1.1+i*.1),0,Math.PI*2);ctx.stroke();ctx.restore();
+  }
+  ctx.setLineDash([]);
+  for(let i=0;i<72;i++){const a=i/72*Math.PI*2,l=i%6===0?14:6;ctx.beginPath();ctx.moveTo(Math.cos(a)*base*1.45,Math.sin(a)*base*1.45);ctx.lineTo(Math.cos(a)*(base*1.45+l),Math.sin(a)*(base*1.45+l));ctx.stroke()}
+  ctx.restore();
+  // corner brackets / crosshair lines
+  ctx.strokeStyle='rgba(53,230,255,.18)';ctx.beginPath();ctx.moveTo(0,cy);ctx.lineTo(W,cy);ctx.moveTo(cx,0);ctx.lineTo(cx,H);ctx.stroke();
+}
+function drawMap(){
+  const p=mkProj(),path=d3.geoPath(p,ctx);
+  if(S.mode==='globe'){
+    const k=p.scale();
+    const g=ctx.createRadialGradient(W/2,H/2,k*.9,W/2,H/2,k*1.18);g.addColorStop(0,'rgba(53,230,255,.28)');g.addColorStop(1,'rgba(53,230,255,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(W/2,H/2,k*1.18,0,Math.PI*2);ctx.fill();
+    const g2=ctx.createRadialGradient(W/2-k*.3,H/2-k*.3,k*.1,W/2,H/2,k);g2.addColorStop(0,'#0a3347');g2.addColorStop(1,'#031018');
+    ctx.fillStyle=g2;ctx.beginPath();path({type:'Sphere'});ctx.fill();
+  }else{ctx.fillStyle='rgba(3,16,24,.85)';ctx.fillRect(0,0,W,H)}
+  ctx.lineWidth=.6;ctx.strokeStyle='rgba(53,230,255,.22)';ctx.beginPath();path(d3.geoGraticule10());ctx.stroke();
+  for(const f of features){
+    const sel=f===S.selected,hov=f===S.hover;
+    ctx.beginPath();path(f);
+    ctx.fillStyle=sel?'rgba(255,157,46,.55)':hov?'rgba(53,230,255,.5)':'rgba(53,230,255,.13)';ctx.fill();
+    ctx.strokeStyle=sel?'#ffb25c':hov?'#bff6ff':'rgba(53,230,255,.75)';ctx.lineWidth=sel||hov?1.6:.7;ctx.stroke();
+  }
+  if(S.mode==='globe'){ctx.strokeStyle='rgba(53,230,255,.9)';ctx.lineWidth=1.6;ctx.beginPath();path({type:'Sphere'});ctx.stroke()}
+  // cities
+  ctx.font='11px ui-monospace,monospace';
+  const show=S.zoom>1.4||S.mode==='flat'&&S.zoom>1.0;
+  for(const [n,la,lo] of CITIES){
+    if(S.mode==='globe'&&d3.geoDistance([lo,la],[S.lon,S.lat])>Math.PI/2-.05)continue;
+    const q=p([lo,la]);if(!q||q[0]<-20||q[0]>W+20||q[1]<-20||q[1]>H+20)continue;
+    ctx.fillStyle='#ffb25c';ctx.beginPath();ctx.arc(q[0],q[1],2.6,0,7);ctx.fill();
+    ctx.strokeStyle='rgba(255,178,92,.5)';ctx.beginPath();ctx.arc(q[0],q[1],5+2*Math.sin(T*3+la),0,7);ctx.stroke();
+    if(show||n==='Bangkok'){ctx.fillStyle='#ffd9a8';ctx.fillText(n.toUpperCase(),q[0]+9,q[1]+4)}
+  }
+  // labels for hover / selected
+  for(const [f,col] of [[S.hover,'#e8fdff'],[S.selected,'#ffb25c']]){
+    if(!f)continue;const c=p(d3.geoCentroid(f));if(!c)continue;
+    if(S.mode==='globe'&&d3.geoDistance(d3.geoCentroid(f),[S.lon,S.lat])>Math.PI/2)continue;
+    ctx.font='13px ui-monospace,monospace';ctx.fillStyle=col;ctx.textAlign='center';ctx.fillText(f.properties.name.toUpperCase(),c[0],c[1]-10);ctx.textAlign='left';
+  }
+}
+function drawHands(){
+  for(const h of hands){
+    const col=h.pinch?'#ff9d2e':'#35e6ff';
+    ctx.strokeStyle=col;ctx.lineWidth=1.6;ctx.shadowColor=col;ctx.shadowBlur=10;
+    ctx.beginPath();for(const [a,b] of CONN){const A=px(h.lm[a]),B=px(h.lm[b]);ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y)}ctx.stroke();
+    ctx.fillStyle=col;for(let i=0;i<21;i++){const q=px(h.lm[i]);ctx.beginPath();ctx.arc(q.x,q.y,i%4===0?4:2.2,0,7);ctx.fill()}
+    ctx.shadowBlur=0;
+    ctx.font='11px ui-monospace,monospace';ctx.fillStyle=col;ctx.fillText(h.g.toUpperCase(),h.wrist.x+12,h.wrist.y+18);
+    if(h.pinch){ctx.beginPath();ctx.arc(h.sm.x,h.sm.y,18,0,7);ctx.stroke()}
+  }
+  if(cursor){ // aiming reticle with dwell ring
+    ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(cursor.x,cursor.y,14,0,7);ctx.moveTo(cursor.x-24,cursor.y);ctx.lineTo(cursor.x-8,cursor.y);ctx.moveTo(cursor.x+8,cursor.y);ctx.lineTo(cursor.x+24,cursor.y);ctx.moveTo(cursor.x,cursor.y-24);ctx.lineTo(cursor.x,cursor.y-8);ctx.moveTo(cursor.x,cursor.y+8);ctx.lineTo(cursor.x,cursor.y+24);ctx.stroke();
+    if(dwell.t>0){ctx.strokeStyle='#ff9d2e';ctx.lineWidth=3;ctx.beginPath();ctx.arc(cursor.x,cursor.y,20,-Math.PI/2,-Math.PI/2+Math.min(dwell.t,1)*Math.PI*2);ctx.stroke()}
+  }
+  if(fistT>0){const h=hands.find(h=>h.g==='fist');if(h){ctx.strokeStyle='#ff9d2e';ctx.lineWidth=3;ctx.beginPath();ctx.arc(h.wrist.x,h.wrist.y-40,22,-Math.PI/2,-Math.PI/2+Math.min(fistT/1.2,1)*Math.PI*2);ctx.stroke()}}
+}
+
+/* ---------- loop ---------- */
+let lastT=performance.now(),started=false;
+function frame(now){
+  requestAnimationFrame(frame);
+  if(typeof d3==='undefined'){$('loadnote').textContent='โหลด d3 ไม่ได้ — ต้องต่ออินเทอร์เน็ตเพื่อโหลดไลบรารีจาก CDN';return}
+  const dt=Math.min((now-lastT)/1000,.1);lastT=now;T+=dt;
+  fps=fps*.9+(1/Math.max(dt,.001))*.1;
+  if(camOn&&landmarker&&vid.readyState>=2&&vid.currentTime!==lastVT){
+    lastVT=vid.currentTime;
+    try{updateHands(landmarker.detectForVideo(vid,now))}catch(e){}
+  }
+  interpret(dt);
+  // fly / inertia
+  if(S.fly){
+    const u=clamp((now-S.fly.t0)/S.fly.dur,0,1),e=u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2,a=S.fly.from,b=S.fly.to;
+    let dl=((b.lon-a.lon+540)%360)-180;
+    S.lon=a.lon+dl*e;S.lat=a.lat+(b.lat-a.lat)*e;S.zoom=a.zoom+(b.zoom-a.zoom)*e;norm();if(u>=1)S.fly=null;
+  }else if(!drag&&!md){
+    S.lon+=S.vlon*dt;S.lat+=S.vlat*dt;S.vlon*=Math.pow(.04,dt);S.vlat*=Math.pow(.04,dt);
+    if(Math.abs(S.vlon)<.05)S.vlon=0;if(Math.abs(S.vlat)<.05)S.vlat=0;
+    if(!camOn&&!md&&!S.selected&&S.vlon===0&&S.vlat===0&&!hands.length&&performance.now()-lastInteract>8000)S.lon+=dt*3;
+    norm();
+  }
+  ctx.clearRect(0,0,W,H);
+  hud();drawMap();drawHands();
+  $('st').innerHTML=`MODE: ${S.mode==='globe'?'3D GLOBE':'FLAT MAP'}<br>GESTURE: ${gestureLabel}<br>CTR: ${S.lat.toFixed(1)}°, ${S.lon.toFixed(1)}°<br>ZOOM: ${S.zoom.toFixed(2)}×${camOn?' · '+Math.round(fps)+' FPS':''}`;
+}
+let lastInteract=performance.now();
+['pointerdown','wheel','keydown'].forEach(ev=>addEventListener(ev,()=>lastInteract=performance.now()));
+requestAnimationFrame(frame);
+
+/* ---------- start ---------- */
+$('nocam').onclick=()=>{$('start').style.display='none'};
+$('go').onclick=async()=>{
+  const err=$('err');err.textContent='';$('go').disabled=true;$('go').textContent='กำลังโหลดโมเดล…';
+  try{
+    if(!navigator.mediaDevices)throw new Error('เบราว์เซอร์ไม่รองรับกล้อง (ต้องเปิดผ่าน https หรือ http://localhost)');
+    const stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'},audio:false});
+    vid.srcObject=stream;await vid.play();
+    const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {HandLandmarker,FilesetResolver}=await import(V+'/vision_bundle.mjs');
+    const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+    const model='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+    const mk=delegate=>HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:model,delegate},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.5});
+    try{landmarker=await mk('GPU')}catch(e){landmarker=await mk('CPU')}
+    camOn=true;$('start').style.display='none';
+  }catch(e){
+    err.textContent='เกิดข้อผิดพลาด: '+(e.message||e)+' — ลองใหม่ หรือใช้โหมดเมาส์';
+    $('go').disabled=false;$('go').textContent='ลองอีกครั้ง';
+  }
+};
+addEventListener('load',()=>setTimeout(()=>$('go').click(),300));
+</script>
+</body>
+</html>
